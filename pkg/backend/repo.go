@@ -451,24 +451,26 @@ func (d *Backend) RenameRepository(ctx context.Context, oldName string, newName 
 		return proto.ErrRepoExist
 	}
 
+	// Make sure the new repository parent directory exists.
+	if err := os.MkdirAll(filepath.Dir(np), os.ModePerm); err != nil {
+		d.logger.Error("failed to create repository parent directory", "repo", newName, "err", err)
+		return errRepoUpdate
+	}
+
+	if err := os.Rename(op, np); err != nil {
+		d.logger.Error("failed to move repository", "repo", oldName, "err", err)
+		return errRepoUpdate
+	}
+
+	// The database update is the point of no return. If it does not
+	// complete, move the directory back so the repository keeps answering
+	// to the old name instead of both names going missing.
 	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
-		if err := d.store.SetRepoNameByName(ctx, tx, oldName, newName); err != nil {
-			return err
-		}
-
-		// Make sure the new repository parent directory exists.
-		if err := os.MkdirAll(filepath.Dir(np), os.ModePerm); err != nil {
-			d.logger.Error("failed to create repository parent directory", "repo", newName, "err", err)
-			return errRepoUpdate
-		}
-
-		if err := os.Rename(op, np); err != nil {
-			d.logger.Error("failed to move repository", "repo", oldName, "err", err)
-			return errRepoUpdate
-		}
-
-		return nil
+		return d.store.SetRepoNameByName(ctx, tx, oldName, newName)
 	}); err != nil {
+		if rerr := os.Rename(np, op); rerr != nil {
+			d.logger.Error("failed to move repository back after failed rename", "repo", newName, "err", rerr)
+		}
 		return wrapRepoError(err)
 	}
 
