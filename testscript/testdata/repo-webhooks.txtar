@@ -26,7 +26,7 @@ git -C repo-123 commit -m 'first'
 git -C repo-123 push origin HEAD
 
 # list webhook deliveries
-soft repo webhook deliver list repo-123 1
+softretry push repo webhook deliver list repo-123 1
 stdout '✅.*push.*'
 
 # stop the server

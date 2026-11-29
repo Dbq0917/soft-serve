@@ -68,21 +68,22 @@ func (d *Backend) Update(ctx context.Context, _ io.Writer, _ io.Writer, repo str
 		return
 	}
 
-	// TODO: run this async
-	// This would probably need something like an RPC server to communicate with the hook process.
+	// The update hook runs once per ref inside the pushing client's hook
+	// process. Persist events here and return; the resident server dispatcher
+	// owns the outbound HTTP requests, retries, and ordering.
 	if git.IsZeroHash(arg.OldSha) || git.IsZeroHash(arg.NewSha) {
 		wh, err := webhook.NewBranchTagEvent(ctx, user, r, arg.RefName, arg.OldSha, arg.NewSha)
 		if err != nil {
 			d.logger.Error("error creating branch_tag webhook", "err", err)
-		} else if err := webhook.SendEvent(ctx, wh); err != nil {
-			d.logger.Error("error sending branch_tag webhook", "err", err)
+		} else if err := webhook.EnqueueEvent(ctx, wh); err != nil {
+			d.logger.Error("error enqueueing branch_tag webhook", "err", err)
 		}
 	}
 	wh, err := webhook.NewPushEvent(ctx, user, r, arg.RefName, arg.OldSha, arg.NewSha)
 	if err != nil {
 		d.logger.Error("error creating push webhook", "err", err)
-	} else if err := webhook.SendEvent(ctx, wh); err != nil {
-		d.logger.Error("error sending push webhook", "err", err)
+	} else if err := webhook.EnqueueEvent(ctx, wh); err != nil {
+		d.logger.Error("error enqueueing push webhook", "err", err)
 	}
 }
 

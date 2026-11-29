@@ -42,3 +42,27 @@ type WebhookDelivery struct {
 	ResponseBody    string         `db:"response_body"`
 	CreatedAt       time.Time      `db:"created_at"`
 }
+
+// WebhookQueue is a webhook delivery waiting to be sent.
+type WebhookQueue struct {
+	ID             int64     `db:"id"`
+	DeliveryID     uuid.UUID `db:"delivery_id"`
+	RepoID         int64     `db:"repo_id"`
+	WebhookID      int64     `db:"webhook_id"`
+	Event          int       `db:"event"`
+	RequestURL     string    `db:"request_url"`
+	RequestMethod  string    `db:"request_method"`
+	RequestHeaders string    `db:"request_headers"`
+	RequestBody    string    `db:"request_body"`
+	Attempts       int       `db:"attempts"`
+	LastError      string    `db:"last_error"`
+	NextAttemptAt  int64     `db:"next_attempt_at"`
+	CreatedAt      time.Time `db:"created_at"`
+}
+
+// WebhookQueueLane identifies an ordered webhook queue for one repository and
+// webhook. Deliveries within a lane are attempted in insertion order.
+type WebhookQueueLane struct {
+	RepoID    int64 `db:"repo_id"`
+	WebhookID int64 `db:"webhook_id"`
+}

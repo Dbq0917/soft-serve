@@ -93,6 +93,7 @@ func TestScript(t *testing.T) {
 		RequireExplicitExec: true,
 		Cmds: map[string]func(ts *testscript.TestScript, neg bool, args []string){
 			"soft":                   cmdSoft("admin", admin1.Signer()),
+			"softretry":              cmdSoftRetry("admin", admin1.Signer()),
 			"usoft":                  cmdSoft("user1", user1.Signer()),
 			"attacksoft":             cmdSoft("attacker", attackerSigner, attacker.Signer()),
 			"ksoft":                  cmdKeylessSoft,
@@ -219,6 +220,54 @@ func cmdSoft(user string, keys ...ssh.Signer) func(ts *testscript.TestScript, ne
 		sess.Stderr = ts.Stderr()
 
 		check(ts, sess.Run(strings.Join(args, " ")), neg)
+	}
+}
+
+// cmdSoftRetry runs an SSH command until its stdout contains the requested
+// substring. It is used for assertions on asynchronous work, such as webhook
+// deliveries, that should not make the triggering command wait.
+func cmdSoftRetry(user string, keys ...ssh.Signer) func(ts *testscript.TestScript, neg bool, args []string) {
+	return func(ts *testscript.TestScript, neg bool, args []string) {
+		if len(args) < 2 {
+			ts.Fatalf("usage: softretry <substring> <command...>")
+		}
+
+		want := args[0]
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			cli, err := ssh.Dial(
+				"tcp",
+				net.JoinHostPort("localhost", ts.Getenv("SSH_PORT")),
+				&ssh.ClientConfig{
+					User:            user,
+					Auth:            []ssh.AuthMethod{ssh.PublicKeys(keys...)},
+					HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+				},
+			)
+			if err == nil {
+				sess, err := cli.NewSession()
+				if err == nil {
+					var stdout, stderr bytes.Buffer
+					sess.Stdout = &stdout
+					sess.Stderr = &stderr
+					runErr := sess.Run(strings.Join(args[1:], " "))
+					sess.Close()
+					cli.Close()
+					if (runErr == nil) != neg && strings.Contains(stdout.String(), want) {
+						ts.Stdout().Write(stdout.Bytes()) //nolint:errcheck
+						ts.Stderr().Write(stderr.Bytes()) //nolint:errcheck
+						return
+					}
+				} else {
+					cli.Close()
+				}
+			}
+
+			if time.Now().After(deadline) {
+				ts.Fatalf("timed out waiting for %q", want)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
 	}
 }
 

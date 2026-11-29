@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/charmbracelet/soft-serve/git"
 	"github.com/charmbracelet/soft-serve/pkg/db"
@@ -57,26 +58,30 @@ func do(ctx context.Context, url string, method string, headers http.Header, bod
 	return res, nil
 }
 
-// SendWebhook sends a webhook event.
-func SendWebhook(ctx context.Context, w models.Webhook, event Event, payload interface{}) error {
+type preparedRequest struct {
+	ID      uuid.UUID
+	Body    string
+	Headers http.Header
+}
+
+// prepareRequest builds the body and headers for a webhook delivery.
+func prepareRequest(w models.Webhook, event Event, payload interface{}) (preparedRequest, error) {
 	var buf bytes.Buffer
-	dbx := db.FromContext(ctx)
-	datastore := store.FromContext(ctx)
 
 	contentType := ContentType(w.ContentType) //nolint:gosec
 	switch contentType {
 	case ContentTypeJSON:
 		if err := json.NewEncoder(&buf).Encode(payload); err != nil {
-			return err
+			return preparedRequest{}, err
 		}
 	case ContentTypeForm:
 		v, err := query.Values(payload)
 		if err != nil {
-			return err
+			return preparedRequest{}, err
 		}
 		buf.WriteString(v.Encode()) //nolint: errcheck
 	default:
-		return ErrInvalidContentType
+		return preparedRequest{}, ErrInvalidContentType
 	}
 
 	headers := http.Header{}
@@ -86,21 +91,42 @@ func SendWebhook(ctx context.Context, w models.Webhook, event Event, payload int
 
 	id, err := uuid.NewUUID()
 	if err != nil {
-		return err
+		return preparedRequest{}, err
 	}
 
 	headers.Add("X-SoftServe-Delivery", id.String())
 
-	reqBody := buf.String()
+	body := buf.String()
 	if w.Secret != "" {
 		sig := hmac.New(sha256.New, []byte(w.Secret))
-		sig.Write([]byte(reqBody)) //nolint: errcheck
+		sig.Write([]byte(body)) //nolint: errcheck
 		headers.Add("X-SoftServe-Signature", "sha256="+hex.EncodeToString(sig.Sum(nil)))
 	}
 
-	res, reqErr := do(ctx, w.URL, http.MethodPost, headers, &buf)
+	return preparedRequest{
+		ID:      id,
+		Body:    body,
+		Headers: headers,
+	}, nil
+}
+
+// SendWebhook sends a webhook event.
+func SendWebhook(ctx context.Context, w models.Webhook, event Event, payload interface{}) error {
+	prepared, err := prepareRequest(w, event, payload)
+	if err != nil {
+		return err
+	}
+
+	return sendPrepared(ctx, w, event, prepared)
+}
+
+func sendPrepared(ctx context.Context, w models.Webhook, event Event, prepared preparedRequest) error {
+	dbx := db.FromContext(ctx)
+	datastore := store.FromContext(ctx)
+
+	res, reqErr := do(ctx, w.URL, http.MethodPost, prepared.Headers, strings.NewReader(prepared.Body))
 	var reqHeaders string
-	for k, v := range headers {
+	for k, v := range prepared.Headers {
 		reqHeaders += k + ": " + v[0] + "\n"
 	}
 
@@ -125,7 +151,7 @@ func SendWebhook(ctx context.Context, w models.Webhook, event Event, payload int
 		}
 	}
 
-	return db.WrapError(datastore.CreateWebhookDelivery(ctx, dbx, id, w.ID, int(event), w.URL, http.MethodPost, reqErr, reqHeaders, reqBody, resStatus, resHeaders, resBody))
+	return db.WrapError(datastore.CreateWebhookDelivery(ctx, dbx, prepared.ID, w.ID, int(event), w.URL, http.MethodPost, reqErr, reqHeaders, prepared.Body, resStatus, resHeaders, resBody))
 }
 
 // SendEvent sends a webhook event.

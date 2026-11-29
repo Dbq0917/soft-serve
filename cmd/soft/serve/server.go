@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 
 	"charm.land/log/v2"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/charmbracelet/soft-serve/pkg/stats"
 	"github.com/charmbracelet/soft-serve/pkg/utils"
 	"github.com/charmbracelet/soft-serve/pkg/web"
+	"github.com/charmbracelet/soft-serve/pkg/webhook"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -33,12 +35,16 @@ type Server struct {
 	StatsServer *stats.StatsServer
 	CertLoader  *CertReloader
 	Cron        *cron.Scheduler
+	Webhooks    *webhook.Dispatcher
 	Config      *config.Config
 	Backend     *backend.Backend
 	DB          *db.DB
 
-	logger *log.Logger
-	ctx    context.Context
+	logger        *log.Logger
+	ctx           context.Context
+	webhookCtx    context.Context
+	webhookCancel context.CancelFunc
+	webhookWG     sync.WaitGroup
 }
 
 // NewServer returns a new *Server configured to serve Soft Serve. The SSH
@@ -58,6 +64,8 @@ func NewServer(ctx context.Context) (*Server, error) {
 		logger:  log.FromContext(ctx).WithPrefix("server"),
 		ctx:     ctx,
 	}
+	srv.webhookCtx, srv.webhookCancel = context.WithCancel(ctx)
+	srv.Webhooks = webhook.NewDispatcher(ctx)
 
 	// Add cron jobs.
 	sched := cron.NewScheduler(ctx)
@@ -186,6 +194,12 @@ func (s *Server) ReloadCertificates() error {
 func (s *Server) Start() error {
 	errg, _ := errgroup.WithContext(s.ctx)
 
+	s.webhookWG.Add(1)
+	go func() {
+		defer s.webhookWG.Done()
+		s.Webhooks.Run(s.webhookCtx)
+	}()
+
 	// optionally start the SSH server
 	if s.Config.SSH.Enabled {
 		errg.Go(func() error {
@@ -240,6 +254,20 @@ func (s *Server) Start() error {
 // Shutdown lets the server gracefully shutdown.
 func (s *Server) Shutdown(ctx context.Context) error {
 	errg, ctx := errgroup.WithContext(ctx)
+	s.webhookCancel()
+	errg.Go(func() error {
+		done := make(chan struct{})
+		go func() {
+			s.webhookWG.Wait()
+			close(done)
+		}()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-done:
+			return nil
+		}
+	})
 	errg.Go(func() error {
 		return s.GitDaemon.Shutdown(ctx)
 	})

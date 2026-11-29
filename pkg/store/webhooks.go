@@ -45,4 +45,16 @@ type WebhookStore interface {
 	CreateWebhookDelivery(ctx context.Context, h db.Handler, id uuid.UUID, webhookID int64, event int, url string, method string, requestError error, requestHeaders string, requestBody string, responseStatus int, responseHeaders string, responseBody string) error
 	// DeleteWebhookDeliveryByID deletes a webhook delivery by its ID.
 	DeleteWebhookDeliveryByID(ctx context.Context, h db.Handler, webhookID int64, id uuid.UUID) error
+
+	// CreateWebhookQueue appends a delivery to the durable webhook queue.
+	CreateWebhookQueue(ctx context.Context, h db.Handler, item models.WebhookQueue) error
+	// ListDueWebhookQueueLanes returns the lanes whose oldest queued delivery
+	// is due at the given Unix timestamp.
+	ListDueWebhookQueueLanes(ctx context.Context, h db.Handler, now int64, limit int) ([]models.WebhookQueueLane, error)
+	// GetWebhookQueueHead returns the oldest queued delivery in a lane.
+	GetWebhookQueueHead(ctx context.Context, h db.Handler, repoID int64, webhookID int64) (models.WebhookQueue, error)
+	// RetryWebhookQueue records a failed attempt and schedules the next one.
+	RetryWebhookQueue(ctx context.Context, h db.Handler, id int64, attempts int, nextAttemptAt int64, lastError string) error
+	// DeleteWebhookQueue removes a queued delivery after it was completed.
+	DeleteWebhookQueue(ctx context.Context, h db.Handler, id int64) error
 }

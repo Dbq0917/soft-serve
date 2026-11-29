@@ -39,6 +39,58 @@ func (*webhookStore) CreateWebhookDelivery(ctx context.Context, h db.Handler, id
 	return err
 }
 
+// CreateWebhookQueue implements store.WebhookStore.
+func (*webhookStore) CreateWebhookQueue(ctx context.Context, h db.Handler, item models.WebhookQueue) error {
+	query := h.Rebind(`INSERT INTO webhook_queue (delivery_id, repo_id, webhook_id, event, request_url, request_method, request_headers, request_body, attempts, last_error, next_attempt_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`)
+	_, err := h.ExecContext(ctx, query, item.DeliveryID, item.RepoID, item.WebhookID, item.Event, item.RequestURL, item.RequestMethod, item.RequestHeaders, item.RequestBody, item.Attempts, item.LastError, item.NextAttemptAt)
+	return err
+}
+
+// ListDueWebhookQueueLanes implements store.WebhookStore.
+func (*webhookStore) ListDueWebhookQueueLanes(ctx context.Context, h db.Handler, now int64, limit int) ([]models.WebhookQueueLane, error) {
+	query := h.Rebind(`SELECT DISTINCT q.repo_id, q.webhook_id
+			FROM webhook_queue q
+			WHERE q.next_attempt_at <= ?
+			  AND q.id = (
+				SELECT MIN(q2.id)
+				FROM webhook_queue q2
+				WHERE q2.repo_id = q.repo_id AND q2.webhook_id = q.webhook_id
+			  )
+			ORDER BY q.repo_id, q.webhook_id
+			LIMIT ?;`)
+	var lanes []models.WebhookQueueLane
+	err := h.SelectContext(ctx, &lanes, query, now, limit)
+	return lanes, err
+}
+
+// GetWebhookQueueHead implements store.WebhookStore.
+func (*webhookStore) GetWebhookQueueHead(ctx context.Context, h db.Handler, repoID int64, webhookID int64) (models.WebhookQueue, error) {
+	query := h.Rebind(`SELECT * FROM webhook_queue
+			WHERE repo_id = ? AND webhook_id = ?
+			ORDER BY id
+			LIMIT 1;`)
+	var item models.WebhookQueue
+	err := h.GetContext(ctx, &item, query, repoID, webhookID)
+	return item, err
+}
+
+// RetryWebhookQueue implements store.WebhookStore.
+func (*webhookStore) RetryWebhookQueue(ctx context.Context, h db.Handler, id int64, attempts int, nextAttemptAt int64, lastError string) error {
+	query := h.Rebind(`UPDATE webhook_queue
+			SET attempts = ?, next_attempt_at = ?, last_error = ?
+			WHERE id = ?;`)
+	_, err := h.ExecContext(ctx, query, attempts, nextAttemptAt, lastError, id)
+	return err
+}
+
+// DeleteWebhookQueue implements store.WebhookStore.
+func (*webhookStore) DeleteWebhookQueue(ctx context.Context, h db.Handler, id int64) error {
+	query := h.Rebind(`DELETE FROM webhook_queue WHERE id = ?;`)
+	_, err := h.ExecContext(ctx, query, id)
+	return err
+}
+
 // CreateWebhookEvents implements store.WebhookStore.
 func (*webhookStore) CreateWebhookEvents(ctx context.Context, h db.Handler, webhookID int64, events []int) error {
 	query := h.Rebind(`INSERT INTO webhook_events (webhook_id, event)
