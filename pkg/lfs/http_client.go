@@ -129,6 +129,7 @@ func (c *httpClient) performOperation(ctx context.Context, objects []Pointer, dc
 		return fmt.Errorf("TransferAdapter not found: %s", result.Transfer)
 	}
 
+	var downloadErrs []error
 	for _, object := range result.Objects {
 		if object.Error != nil {
 			objectError := errors.New(object.Error.Message)
@@ -139,7 +140,7 @@ func (c *httpClient) performOperation(ctx context.Context, objects []Pointer, dc
 				}
 			} else {
 				if err := dc(object.Pointer, nil, objectError); err != nil {
-					return err
+					downloadErrs = append(downloadErrs, err)
 				}
 			}
 			continue
@@ -180,19 +181,25 @@ func (c *httpClient) performOperation(ctx context.Context, objects []Pointer, dc
 			link, ok := object.Actions[ActionDownload]
 			if !ok {
 				logger.Debugf("%+v", object)
-				return errors.New("missing action 'download'")
+				if err := dc(object.Pointer, nil, errors.New("missing action 'download'")); err != nil {
+					downloadErrs = append(downloadErrs, err)
+				}
+				continue
 			}
 
 			content, err := transferAdapter.Download(ctx, object.Pointer, link)
 			if err != nil {
-				return err
+				if err := dc(object.Pointer, nil, err); err != nil {
+					downloadErrs = append(downloadErrs, err)
+				}
+				continue
 			}
 
 			if err := dc(object.Pointer, content, nil); err != nil {
-				return err
+				downloadErrs = append(downloadErrs, err)
 			}
 		}
 	}
 
-	return nil
+	return errors.Join(downloadErrs...)
 }
