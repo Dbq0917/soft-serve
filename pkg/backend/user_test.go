@@ -100,6 +100,16 @@ func TestDeleteUserWithRepositories(t *testing.T) {
 	is.NoErr(err)
 
 	is.NoErr(be.DeleteRepository(ctx, "owned"))
+	// The row goes once the reaper has reclaimed the repository's storage.
+	waitFor(t, func() bool {
+		reclaimed := false
+		_ = be.db.TransactionContext(ctx, func(tx *db.Tx) error {
+			repos, err := be.store.GetUserRepos(ctx, tx, owner.ID())
+			reclaimed = err == nil && len(repos) == 0
+			return nil
+		})
+		return reclaimed
+	})
 	is.NoErr(be.DeleteUser(ctx, "owner"))
 	_, err = be.User(ctx, "owner")
 	is.True(errors.Is(err, proto.ErrUserNotFound))

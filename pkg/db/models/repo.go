@@ -17,4 +17,8 @@ type Repo struct {
 	UserID      sql.NullInt64 `db:"user_id"`
 	CreatedAt   time.Time     `db:"created_at"`
 	UpdatedAt   time.Time     `db:"updated_at"`
+	// DeletedAt is set when the repository has been deleted but its
+	// storage has not been reclaimed yet. A deleted repository is
+	// invisible to every read path.
+	DeletedAt sql.NullTime `db:"deleted_at"`
 }

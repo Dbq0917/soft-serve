@@ -93,6 +93,7 @@ func TestScript(t *testing.T) {
 		RequireExplicitExec: true,
 		Cmds: map[string]func(ts *testscript.TestScript, neg bool, args []string){
 			"soft":                   cmdSoft("admin", admin1.Signer()),
+			"softretry":              cmdSoftRetry("admin", admin1.Signer()),
 			"usoft":                  cmdSoft("user1", user1.Signer()),
 			"attacksoft":             cmdSoft("attacker", attackerSigner, attacker.Signer()),
 			"ksoft":                  cmdKeylessSoft,
@@ -107,6 +108,7 @@ func TestScript(t *testing.T) {
 			"new-webhook":            cmdNewWebhook,
 			"ensureserverrunning":    cmdEnsureServerRunning,
 			"ensureservernotrunning": cmdEnsureServerNotRunning,
+			"ensurepathgone":         cmdEnsurePathGone,
 			"stopserver":             cmdStopserver,
 			"ui":                     cmdUI(admin1.Signer()),
 			"uui":                    cmdUI(user1.Signer()),
@@ -219,6 +221,47 @@ func cmdSoft(user string, keys ...ssh.Signer) func(ts *testscript.TestScript, ne
 		sess.Stderr = ts.Stderr()
 
 		check(ts, sess.Run(strings.Join(args, " ")), neg)
+	}
+}
+
+// cmdSoftRetry is cmdSoft for commands whose success depends on the
+// server's asynchronous work, such as user deletion right after a
+// repository deletion, whose storage is reclaimed in the background. It
+// retries the command until it succeeds or the deadline passes.
+func cmdSoftRetry(user string, keys ...ssh.Signer) func(ts *testscript.TestScript, neg bool, args []string) {
+	return func(ts *testscript.TestScript, neg bool, args []string) {
+		if neg {
+			ts.Fatalf("softretry does not support negation")
+		}
+
+		cli, err := ssh.Dial(
+			"tcp",
+			net.JoinHostPort("localhost", ts.Getenv("SSH_PORT")),
+			&ssh.ClientConfig{
+				User:            user,
+				Auth:            []ssh.AuthMethod{ssh.PublicKeys(keys...)},
+				HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+			},
+		)
+		ts.Check(err)
+		defer cli.Close()
+
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			sess, err := cli.NewSession()
+			ts.Check(err)
+			sess.Stdout = ts.Stdout()
+			sess.Stderr = ts.Stderr()
+			runErr := sess.Run(strings.Join(args, " "))
+			sess.Close()
+			if runErr == nil {
+				return
+			}
+			if time.Now().After(deadline) {
+				ts.Fatalf("command %q still failing after 30 seconds: %v", strings.Join(args, " "), runErr)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
 	}
 }
 
@@ -592,6 +635,26 @@ func cmdStopserver(ts *testscript.TestScript, neg bool, args []string) {
 	check(ts, err, neg)
 	resp.Body.Close()
 	time.Sleep(time.Second * 2) // Allow some time for the server to stop
+}
+
+// cmdEnsurePathGone waits until a path does not exist, for assertions that
+// depend on the server's asynchronous storage reclaim after a repository
+// deletion.
+func cmdEnsurePathGone(ts *testscript.TestScript, neg bool, args []string) {
+	if len(args) != 1 {
+		ts.Fatalf("usage: ensurepathgone PATH")
+	}
+
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if _, err := os.Lstat(args[0]); os.IsNotExist(err) {
+			return
+		}
+		if time.Now().After(deadline) {
+			ts.Fatalf("path %s still exists after 30 seconds", args[0])
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func setupPostgres(t testscript.T, cfg *config.Config) (func(), error) {

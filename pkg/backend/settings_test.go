@@ -26,7 +26,7 @@ func newTestBackend(t *testing.T) (*Backend, *config.Config) {
 	cfg := config.DefaultConfig()
 	cfg.DataPath = dp
 	cfg.DB.Driver = "sqlite"
-	cfg.DB.DataSource = dp + "/test.db"
+	cfg.DB.DataSource = dp + "/test.db?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
 
 	ctx = config.WithContext(ctx, cfg)
 	dbx, err := db.Open(ctx, cfg.DB.Driver, cfg.DB.DataSource)
@@ -36,6 +36,8 @@ func newTestBackend(t *testing.T) (*Backend, *config.Config) {
 	is.NoErr(migrate.Migrate(ctx, dbx))
 	dbstore := database.New(ctx, dbx)
 	ctx = store.WithContext(ctx, dbstore)
+	ctx, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
 	be := New(ctx, cfg, dbx, dbstore)
 
 	return be, cfg

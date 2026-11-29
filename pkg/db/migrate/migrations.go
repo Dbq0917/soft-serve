@@ -18,6 +18,7 @@ var migrations = []Migration{
 	createTables,
 	webhooks,
 	migrateLfsObjects,
+	repoDeletedAt,
 }
 
 func execMigration(ctx context.Context, tx *db.Tx, version int, name string, down bool) error {

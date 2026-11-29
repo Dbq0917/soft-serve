@@ -117,7 +117,8 @@ stdout 'repo2'
 
 # user delete a repo
 usoft repo delete repo2
-! exists $DATA_PATH/repos/repo2.git
+# the directory is reclaimed asynchronously
+ensurepathgone $DATA_PATH/repos/repo2.git
 
 # stop the server
 [windows] stopserver

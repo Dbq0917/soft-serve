@@ -15,6 +15,9 @@ type RepositoryStore interface {
 	CreateRepo(ctx context.Context, h db.Handler, name string, userID int64, projectName string, description string, isPrivate bool, isHidden bool, isMirror bool) error
 	DeleteRepoByName(ctx context.Context, h db.Handler, name string) error
 	SetRepoNameByName(ctx context.Context, h db.Handler, name string, newName string) error
+	MarkRepoDeletedByName(ctx context.Context, h db.Handler, name string) error
+	GetDeletedRepoByName(ctx context.Context, h db.Handler, name string) (models.Repo, error)
+	GetDeletedRepos(ctx context.Context, h db.Handler) ([]models.Repo, error)
 
 	GetRepoProjectNameByName(ctx context.Context, h db.Handler, name string) (string, error)
 	SetRepoProjectNameByName(ctx context.Context, h db.Handler, name string, projectName string) error

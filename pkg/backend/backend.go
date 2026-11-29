@@ -21,6 +21,10 @@ type Backend struct {
 	store  store.Store
 	logger *log.Logger
 
+	// reapCh carries requests to reclaim deleted repositories; see
+	// scheduleReap.
+	reapCh chan struct{}
+
 	// importGate reports why imports and mirror syncs are off, or "" when
 	// they are allowed. It runs the git version check on first use, so
 	// nothing has to happen in a particular order at startup for the gate
@@ -37,8 +41,10 @@ func New(ctx context.Context, cfg *config.Config, db *db.DB, st store.Store) *Ba
 		db:     db,
 		store:  st,
 		logger: logger,
+		reapCh: make(chan struct{}, 1),
 	}
 	b.importGate = sync.OnceValue(b.checkGitVersion)
+	go b.reapLoop(ctx)
 
 	return b
 }

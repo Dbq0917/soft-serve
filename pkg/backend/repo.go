@@ -359,7 +359,7 @@ func (d *Backend) DeleteRepository(ctx context.Context, name string) error {
 	name = utils.SanitizeRepo(name)
 	rp := d.repoPath(name)
 
-	// Build the webhook event before deleting so it can be sent after. A
+	// Build the webhook event before marking so it can be sent after. A
 	// repository whose directory is gone has no event, but its database row
 	// still has to go.
 	var wh *webhook.RepositoryEvent
@@ -375,52 +375,152 @@ func (d *Backend) DeleteRepository(ctx context.Context, name string) error {
 		return err
 	}
 
+	// The transaction only marks the repository deleted; reclaiming the
+	// directory and the LFS objects is the reaper's job, after the mark is
+	// committed. A repository is invisible the moment the mark commits, so
+	// no half-deleted state is ever readable, and a commit failure rolls
+	// the mark back with every byte still in place.
 	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
-		repom, dberr := d.store.GetRepoByName(ctx, tx, name)
+		_, dberr := d.store.GetRepoByName(ctx, tx, name)
 		if dberr != nil {
-			// A directory with no row is an orphan; remove it.
+			if !errors.Is(db.WrapError(dberr), db.ErrRecordNotFound) {
+				return db.WrapError(dberr)
+			}
+
+			// No live row. A deleted row means the reaper already owns
+			// the directory; a directory with no row at all is an orphan
+			// and is removed here.
+			if _, derr := d.store.GetDeletedRepoByName(ctx, tx, name); derr == nil {
+				return proto.ErrRepoNotFound
+			}
 			if d.repoPathExists(name) {
 				return os.RemoveAll(rp)
 			}
-			if errors.Is(db.WrapError(dberr), db.ErrRecordNotFound) {
-				return proto.ErrRepoNotFound
-			}
-			return db.WrapError(dberr)
+			return proto.ErrRepoNotFound
 		}
 
-		repoID := strconv.FormatInt(repom.ID, 10)
-		strg := storage.NewLocalStorage(filepath.Join(d.cfg.DataPath, "lfs", repoID))
-		objs, err := d.store.GetLFSObjectsByName(ctx, tx, name)
-		if err != nil {
+		if err := d.store.MarkRepoDeletedByName(ctx, tx, name); err != nil {
 			return db.WrapError(err)
 		}
 
-		for _, obj := range objs {
-			p := lfs.Pointer{
-				Oid:  obj.Oid,
-				Size: obj.Size,
-			}
-
-			d.logger.Debug("deleting lfs object", "repo", name, "oid", obj.Oid)
-			if err := strg.Delete(path.Join("objects", p.RelativePath())); err != nil {
-				d.logger.Error("failed to delete lfs object", "repo", name, "err", err, "oid", obj.Oid)
-			}
+		if beforeDeleteCommit != nil {
+			return beforeDeleteCommit()
 		}
-
-		if err := d.store.DeleteRepoByName(ctx, tx, name); err != nil {
-			return db.WrapError(err)
-		}
-
-		return os.RemoveAll(rp)
+		return nil
 	}); err != nil {
 		return wrapRepoError(err)
 	}
+
+	d.scheduleReap()
 
 	if wh == nil {
 		return nil
 	}
 
 	return webhook.SendEvent(ctx, *wh)
+}
+
+// beforeDeleteCommit runs inside the delete transaction just before commit.
+// Tests swap it to inject a commit-time failure and verify the repository
+// survives whole.
+var beforeDeleteCommit func() error
+
+// reapRetryInterval is how often the reaper retries repositories whose
+// storage could not be reclaimed, including anything a crash left behind.
+const reapRetryInterval = time.Minute
+
+// scheduleReap asks the reaper to run without blocking the caller. The
+// channel holds one pending request, which is enough: one pass reclaims
+// everything marked so far.
+func (d *Backend) scheduleReap() {
+	select {
+	case d.reapCh <- struct{}{}:
+	default:
+	}
+}
+
+// reapLoop reclaims deleted repositories when asked and, on a timer, retries
+// stragglers: a failed reclaim keeps its mark, and so does a repository
+// whose reclaim was interrupted by a crash, so the timer is also the crash
+// recovery sweep.
+func (d *Backend) reapLoop(ctx context.Context) {
+	retry := time.NewTicker(reapRetryInterval)
+	defer retry.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-d.reapCh:
+			d.reapDeletedRepos(ctx)
+		case <-retry.C:
+			d.reapDeletedRepos(ctx)
+		}
+	}
+}
+
+// reapDeletedRepos reclaims the storage of every repository marked deleted.
+// A repository that fails to reclaim keeps its mark and is retried on the
+// next pass.
+func (d *Backend) reapDeletedRepos(ctx context.Context) {
+	var repos []models.Repo
+	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
+		var err error
+		repos, err = d.store.GetDeletedRepos(ctx, tx)
+		return err
+	}); err != nil {
+		if ctx.Err() == nil {
+			d.logger.Error("failed to list deleted repositories", "err", err)
+		}
+		return
+	}
+
+	for _, m := range repos {
+		if err := d.reapRepository(ctx, m); err != nil && ctx.Err() == nil {
+			d.logger.Error("failed to reclaim deleted repository", "repo", m.Name, "err", err)
+		}
+	}
+}
+
+// reapRepository removes a deleted repository's LFS objects and directory,
+// then its database row. The row goes last because it is the record of what
+// remains to be reclaimed: every step before it is idempotent, so a crash
+// or failure anywhere just means the next pass does the remaining steps.
+func (d *Backend) reapRepository(ctx context.Context, m models.Repo) error {
+	repoID := strconv.FormatInt(m.ID, 10)
+	lfsp := filepath.Join(d.cfg.DataPath, "lfs", repoID)
+	strg := storage.NewLocalStorage(lfsp)
+
+	var objs []models.LFSObject
+	if err := d.db.TransactionContext(ctx, func(tx *db.Tx) error {
+		var err error
+		objs, err = d.store.GetLFSObjects(ctx, tx, m.ID)
+		return err
+	}); err != nil {
+		return db.WrapError(err)
+	}
+
+	for _, obj := range objs {
+		p := lfs.Pointer{
+			Oid:  obj.Oid,
+			Size: obj.Size,
+		}
+
+		d.logger.Debug("deleting lfs object", "repo", m.Name, "oid", obj.Oid)
+		if err := strg.Delete(path.Join("objects", p.RelativePath())); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+
+	if err := os.RemoveAll(d.repoPath(m.Name)); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(lfsp); err != nil {
+		return err
+	}
+
+	return d.db.TransactionContext(ctx, func(tx *db.Tx) error {
+		return d.store.DeleteRepoByName(ctx, tx, m.Name)
+	})
 }
 
 // RenameRepository renames a repository.

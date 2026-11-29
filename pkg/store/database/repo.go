@@ -43,7 +43,7 @@ func (*repoStore) DeleteRepoByName(ctx context.Context, tx db.Handler, name stri
 // GetAllRepos implements store.RepositoryStore.
 func (*repoStore) GetAllRepos(ctx context.Context, tx db.Handler) ([]models.Repo, error) {
 	var repos []models.Repo
-	query := tx.Rebind("SELECT * FROM repos;")
+	query := tx.Rebind("SELECT * FROM repos WHERE deleted_at IS NULL;")
 	err := tx.SelectContext(ctx, &repos, query)
 	return repos, db.WrapError(err)
 }
@@ -60,9 +60,34 @@ func (*repoStore) GetUserRepos(ctx context.Context, tx db.Handler, userID int64)
 func (*repoStore) GetRepoByName(ctx context.Context, tx db.Handler, name string) (models.Repo, error) {
 	var repo models.Repo
 	name = utils.SanitizeRepo(name)
-	query := tx.Rebind("SELECT * FROM repos WHERE name = ?;")
+	query := tx.Rebind("SELECT * FROM repos WHERE name = ? AND deleted_at IS NULL;")
 	err := tx.GetContext(ctx, &repo, query, name)
 	return repo, db.WrapError(err)
+}
+
+// MarkRepoDeletedByName implements store.RepositoryStore.
+func (*repoStore) MarkRepoDeletedByName(ctx context.Context, tx db.Handler, name string) error {
+	name = utils.SanitizeRepo(name)
+	query := tx.Rebind("UPDATE repos SET deleted_at = CURRENT_TIMESTAMP WHERE name = ? AND deleted_at IS NULL;")
+	_, err := tx.ExecContext(ctx, query, name)
+	return db.WrapError(err)
+}
+
+// GetDeletedRepoByName implements store.RepositoryStore.
+func (*repoStore) GetDeletedRepoByName(ctx context.Context, tx db.Handler, name string) (models.Repo, error) {
+	var repo models.Repo
+	name = utils.SanitizeRepo(name)
+	query := tx.Rebind("SELECT * FROM repos WHERE name = ? AND deleted_at IS NOT NULL;")
+	err := tx.GetContext(ctx, &repo, query, name)
+	return repo, db.WrapError(err)
+}
+
+// GetDeletedRepos implements store.RepositoryStore.
+func (*repoStore) GetDeletedRepos(ctx context.Context, tx db.Handler) ([]models.Repo, error) {
+	var repos []models.Repo
+	query := tx.Rebind("SELECT * FROM repos WHERE deleted_at IS NOT NULL;")
+	err := tx.SelectContext(ctx, &repos, query)
+	return repos, db.WrapError(err)
 }
 
 // GetRepoDescriptionByName implements store.RepositoryStore.

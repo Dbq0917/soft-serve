@@ -15,7 +15,9 @@ soft repo list
 stdout 'foo-repo'
 
 soft repo delete foo-repo
-soft user delete foo
+# the repository's storage is reclaimed asynchronously; its row goes once
+# that finishes, which is what unblocks user deletion
+softretry user delete foo
 ! soft user info foo
 stderr '.*not found.*'
 # a placeholder to reset stderr
